@@ -890,6 +890,74 @@
 
     .hidden { display: none !important; }
 
+    /* v2 Sync & Partner Install UI */
+    .sync-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #9E948E;
+      flex-shrink: 0;
+    }
+    .sync-dot.ok { background: #5B8C70; }
+    .sync-dot.syncing { background: #C49048; animation: pulseDot 1s infinite ease-in-out; }
+    .sync-dot.err { background: #C95B57; }
+    @keyframes pulseDot { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    .sync-status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text-sub);
+      margin-bottom: 12px;
+    }
+    .sync-key-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      word-break: break-all;
+      color: var(--text);
+    }
+    .mini-steps {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      color: var(--text-sub);
+      line-height: 1.65;
+    }
+    .mini-steps li { margin-bottom: 4px; }
+    .cal-cell.readonly { cursor: default; }
+    .icon-btn.spin svg { animation: spin360 0.8s linear infinite; }
+    @keyframes spin360 { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .divider-line {
+      height: 1px;
+      background: var(--border);
+      margin: 14px 0;
+    }
+    .btn.subtle {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 12px;
+      text-decoration: underline;
+      padding: 6px 8px;
+      cursor: pointer;
+    }
+
     @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes slideUp { from { transform: translateY(28px); opacity: 0.7; } to { transform: translateY(0); opacity: 1; } }
   </style>
@@ -907,6 +975,7 @@
       // 1. Constants & Storage Keys
       // ============================================================
       const STORAGE_KEY = 'rhythm_note_data_v1';
+      const PARTNER_KEY = 'rhythm_note_partner_v1';
       const SYMPTOM_OPTIONS = [
         '아랫배 통증', '허리 뻐근함', '두통', '피로감',
         '붓기', '가슴 통증', '피부 트러블', '식욕 변화',
@@ -938,6 +1007,15 @@
           fertileStart: true,
           ovulation: true,
           cyclesAhead: 3
+        },
+        sync: {
+          enabled: false,
+          scriptUrl: '',
+          writeKey: '',
+          readKey: '',
+          lastSyncedAt: null,
+          lastPayloadSig: null,
+          lastError: null
         }
       };
 
@@ -1012,6 +1090,26 @@
         return `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}`;
       }
 
+      function formatTsShort(iso) {
+        if (!iso) return '-';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return '-';
+        return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      }
+
+      function generateSecretKey(len = 24) {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+        const out = [];
+        if (window.crypto && crypto.getRandomValues) {
+          const buf = new Uint8Array(len);
+          crypto.getRandomValues(buf);
+          for (let i = 0; i < len; i++) out.push(chars[buf[i] % chars.length]);
+        } else {
+          for (let i = 0; i < len; i++) out.push(chars[Math.floor(Math.random() * chars.length)]);
+        }
+        return out.join('');
+      }
+
       function esc(str) {
         return String(str ?? '')
           .replace(/&/g, '&amp;')
@@ -1056,11 +1154,45 @@
               icsOptions: {
                 ...base.settings.icsOptions,
                 ...((parsed.settings && parsed.settings.icsOptions) || {})
+              },
+              sync: {
+                ...base.settings.sync,
+                ...((parsed.settings && parsed.settings.sync) || {})
               }
             }
           };
         } catch (err) {
           return createEmptyState();
+        }
+      }
+
+      function loadPartnerConfig() {
+        try {
+          const raw = localStorage.getItem(PARTNER_KEY);
+          if (!raw) return null;
+          const p = JSON.parse(raw);
+          if (!p || !p.mode) return null;
+          return p;
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function savePartnerConfig(cfg) {
+        try {
+          if (!cfg) localStorage.removeItem(PARTNER_KEY);
+          else localStorage.setItem(PARTNER_KEY, JSON.stringify(cfg));
+        } catch (err) {}
+      }
+
+      function hasOwnerRecord() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return false;
+          const parsed = JSON.parse(raw);
+          return Boolean(parsed && parsed.onboarded);
+        } catch (err) {
+          return false;
         }
       }
 
@@ -1072,6 +1204,9 @@
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } catch (err) {
           showToast('기기 저장 공간이 부족하여 저장하지 못했어요.');
+        }
+        if (touchModified && !state.isSampleMode && typeof scheduleAutoSync === 'function') {
+          scheduleAutoSync();
         }
       }
 
@@ -1487,6 +1622,7 @@
           payload.np = pred.nextPeriod;
           payload.er = pred.errorDays;
           payload.dl = pred.isDelayed ? pred.delayDays : 0;
+          payload.ap = pred.avgPeriod;
         }
         if (opts.includeFertile && pred.ovulationDate) {
           payload.ov = pred.ovulationDate;
@@ -1547,6 +1683,476 @@
         } catch (err) {
           return null;
         }
+      }
+
+      // v2: Permanent Auto-Sync Link (#sync=...)
+      function parseSyncFromHash() {
+        const hash = window.location.hash || '';
+        if (!hash.startsWith('#sync=')) return null;
+        try {
+          const token = hash.slice(6);
+          const data = JSON.parse(fromBase64Url(token));
+          if (!data || data.v !== 2 || !data.u || !data.k) return null;
+          if (!/^https:\/\/script\.google\.com\/macros\/s\//.test(String(data.u))) return null;
+          return {
+            u: String(data.u).trim(),
+            k: String(data.k).trim(),
+            l: String(data.l || '리듬 노트').slice(0, 24)
+          };
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function buildSyncShareUrl() {
+        const sy = state.settings.sync;
+        if (!sy.scriptUrl || !sy.readKey) return '';
+        const token = toBase64Url(JSON.stringify({
+          v: 2,
+          u: sy.scriptUrl.trim(),
+          k: sy.readKey.trim(),
+          l: (state.settings.appLabel || '리듬 노트').slice(0, 24)
+        }));
+        const base = window.location.href.split('#')[0].split('?')[0];
+        return `${base}#sync=${token}`;
+      }
+
+      function validateScriptUrl(url) {
+        const trimmed = String(url || '').trim();
+        if (!trimmed) return { ok: false, msg: '웹 앱 URL을 입력해 주세요.' };
+        if (trimmed.includes('docs.google.com/spreadsheets')) {
+          return { ok: false, msg: '시트 주소가 아니라 Apps Script 배포 후 나오는 웹 앱 URL(/exec)을 넣어 주세요.' };
+        }
+        if (/\/dev(\?|$)/.test(trimmed)) {
+          return { ok: false, msg: '테스트 주소(/dev)가 아니라 배포 완료 후 나오는 /exec 주소를 넣어 주세요.' };
+        }
+        if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(\?.*)?$/.test(trimmed)) {
+          return { ok: false, msg: '올바른 Apps Script 웹 앱 주소(https://script.google.com/macros/s/.../exec)가 아닙니다.' };
+        }
+        return { ok: true, url: trimmed.split('?')[0] };
+      }
+
+      function ensureSyncKeys() {
+        let changed = false;
+        if (!state.settings.sync.writeKey) {
+          state.settings.sync.writeKey = generateSecretKey(24);
+          changed = true;
+        }
+        if (!state.settings.sync.readKey) {
+          state.settings.sync.readKey = generateSecretKey(24);
+          changed = true;
+        }
+        if (changed) saveState(false);
+        return state.settings.sync;
+      }
+
+      function generateAppsScriptCode(wKey, rKey) {
+        return `/**
+ * 리듬 노트 v2 - Google 시트 자동 동기화 백엔드 (Apps Script)
+ *
+ * [사용 방법]
+ * 1. 구글 드라이브에서 새 Google 스프레드시트를 만듭니다. (이름 예: 리듬노트-동기화)
+ * 2. 상단 메뉴 [확장 프로그램] → [Apps Script]를 엽니다.
+ * 3. 기존 코드를 모두 지우고 이 코드를 그대로 붙여 넣은 뒤 저장(Ctrl+S)합니다.
+ *    (※ 리듬 노트 앱의 [알림·공유 → 코드 복사] 버튼을 쓰면 아래 비밀키 2개가 자동으로 채워집니다.)
+ * 4. 우측 상단 [배포] → [새 배포]를 누릅니다.
+ * 5. 유형 선택(톱니바퀴) → [웹 앱] 선택:
+ *    - 설명: 리듬 노트 동기화
+ *    - 다음 사용자로 실행: 나 (내 이메일)
+ *    - 액세스 권한이 있는 사용자: 모든 사용자 (Anyone)
+ * 6. [배포] 클릭 → 권한 승인(고급 → 안전하지 않음으로 이동 → 허용)
+ * 7. 생성된 웹 앱 URL(https://script.google.com/macros/s/.../exec)을 복사해
+ *    리듬 노트 앱의 [알림·공유 → 자동 동기화 설정]에 붙여 넣으면 끝!
+ *
+ * ※ 비밀키를 바꾸거나 코드를 수정한 뒤에는 반드시
+ *   [배포] → [배포 관리] → 연필(수정) → 버전: [새 버전] → [배포]를 눌러야 반영됩니다.
+ */
+
+const WRITE_KEY = '${wKey}'; // 내 폰 전용 쓰기 비밀키 (절대 외부 공유 금지)
+const READ_KEY  = '${rKey}';  // 상대방 링크 전용 읽기 비밀키
+const SHEET_NAME = 'sync';
+
+const ALLOWED_FIELDS = [
+  'v', 'l', 'g', 'cd', 'pk', 'ph',
+  'np', 'er', 'dl',
+  'ov', 'fs', 'fe', 'lh',
+  'ac', 'ap', 'tp', 'syncedAt'
+];
+
+function safeEqual(a, b) {
+  a = String(a || '');
+  b = String(b || '');
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function jsonOut(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function getSyncSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('NO_BOUND_SHEET: Google 스프레드시트 안의 [확장 프로그램 > Apps Script]에서 만들어 주세요.');
+  }
+  let sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh) {
+    sh = ss.insertSheet(SHEET_NAME);
+    sh.getRange(1, 1, 1, 3).setValues([['updatedAt', 'version', 'payloadJson']]);
+  }
+  return sh;
+}
+
+function sanitizePayload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const clean = {};
+  ALLOWED_FIELDS.forEach(function (k) {
+    if (Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== undefined) {
+      clean[k] = raw[k];
+    }
+  });
+  if (!clean.ph || !clean.g) return null;
+  return clean;
+}
+
+// 읽기 전용 조회 (상대방 앱이 열릴 때 호출)
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) || {};
+    const action = params.action || 'read';
+    if (action !== 'read') {
+      return jsonOut({ ok: false, error: 'INVALID_ACTION' });
+    }
+    if (!safeEqual(params.key, READ_KEY)) {
+      return jsonOut({ ok: false, error: 'UNAUTHORIZED' });
+    }
+    const sh = getSyncSheet();
+    const row = sh.getRange(2, 1, 1, 3).getValues()[0];
+    if (!row[2]) {
+      return jsonOut({ ok: true, empty: true, updatedAt: null, version: 0, payload: null });
+    }
+    const payload = JSON.parse(String(row[2]));
+    return jsonOut({
+      ok: true,
+      empty: false,
+      updatedAt: row[0] ? (row[0] instanceof Date ? row[0].toISOString() : String(row[0])) : null,
+      version: Number(row[1] || 0),
+      payload: payload
+    });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+// 쓰기 저장 (내 폰에서 기록/설정이 바뀔 때만 호출, Content-Type: text/plain)
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    const raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    const body = JSON.parse(raw);
+
+    if (!body || body.action !== 'write') {
+      return jsonOut({ ok: false, error: 'INVALID_ACTION' });
+    }
+    if (!safeEqual(body.writeKey, WRITE_KEY)) {
+      return jsonOut({ ok: false, error: 'INVALID_WRITE_KEY' });
+    }
+    if (body.readKey && !safeEqual(body.readKey, READ_KEY)) {
+      return jsonOut({ ok: false, error: 'READ_KEY_MISMATCH' });
+    }
+
+    const clean = sanitizePayload(body.payload);
+    if (!clean) {
+      return jsonOut({ ok: false, error: 'INVALID_PAYLOAD' });
+    }
+
+    const nowIso = new Date().toISOString();
+    clean.syncedAt = nowIso;
+
+    const sh = getSyncSheet();
+    const curVer = Number(sh.getRange(2, 2).getValue() || 0);
+    const nextVer = curVer + 1;
+    sh.getRange(2, 1, 1, 3).setValues([[nowIso, nextVer, JSON.stringify(clean)]]);
+
+    return jsonOut({ ok: true, updatedAt: nowIso, version: nextVer });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    try { lock.releaseLock(); } catch (_) {}
+  }
+}
+`;
+      }
+
+      function payloadSignature(payload) {
+        const copy = { ...payload };
+        delete copy.syncedAt;
+        return JSON.stringify(copy);
+      }
+
+      let autoSyncTimer = null;
+      let syncInFlight = false;
+      let syncStatusText = '';
+      let partnerFetchInFlight = false;
+      let partnerFetchError = '';
+      let partnerCalOffset = 0; // 0 = current month, 1 = next month
+      let showSyncGuide = false;
+
+      function scheduleAutoSync() {
+        const sy = state.settings.sync;
+        if (!sy.enabled || !sy.scriptUrl || !sy.writeKey || !state.onboarded || state.isSampleMode) return;
+        clearTimeout(autoSyncTimer);
+        autoSyncTimer = setTimeout(() => {
+          pushSyncToSheet(false);
+        }, 800);
+      }
+
+      async function pushSyncToSheet(force = false) {
+        const sy = state.settings.sync;
+        if (!sy.scriptUrl || !sy.writeKey) {
+          return { ok: false, error: '웹 앱 URL과 비밀키가 설정되어 있지 않아요.' };
+        }
+        if (state.isSampleMode) {
+          return { ok: false, error: '체험(샘플) 모드에서는 동기화가 실행되지 않아요.' };
+        }
+        const pred = computePrediction(state);
+        if (!pred.hasData) {
+          return { ok: false, error: '먼저 생리 시작일을 기록해 주세요.' };
+        }
+        const payload = buildSharePayload(pred, state.settings.shareOptions, state.settings.appLabel);
+        const sig = payloadSignature(payload);
+        if (!force && sy.lastPayloadSig === sig && !sy.lastError) {
+          return { ok: true, skipped: true };
+        }
+        if (syncInFlight) return { ok: false, error: '이미 동기화 중이에요.' };
+
+        syncInFlight = true;
+        syncStatusText = '동기화 중...';
+        if (currentTab === 'share' || currentTab === 'today') render();
+
+        try {
+          const res = await fetch(sy.scriptUrl, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'write',
+              writeKey: sy.writeKey,
+              readKey: sy.readKey,
+              payload: payload
+            })
+          });
+          const text = await res.text();
+          let data;
+          try {
+            data = JSON.parse(text);
+          } catch (parseErr) {
+            throw new Error('Apps Script 응답을 읽지 못했어요. 배포 권한을 [모든 사용자]로 설정했는지 확인해 주세요.');
+          }
+          if (!data || !data.ok) {
+            const code = (data && data.error) || 'UNKNOWN';
+            if (code === 'INVALID_WRITE_KEY') throw new Error('쓰기 비밀키가 Apps Script의 WRITE_KEY와 다릅니다. 코드에 붙여 넣은 키를 확인하고 새 버전으로 배포해 주세요.');
+            if (code === 'READ_KEY_MISMATCH') throw new Error('읽기 비밀키가 Apps Script의 READ_KEY와 다릅니다. 코드를 다시 복사해 새 버전으로 배포해 주세요.');
+            throw new Error(`동기화 오류: ${code}`);
+          }
+          state.settings.sync.lastSyncedAt = data.updatedAt || new Date().toISOString();
+          state.settings.sync.lastPayloadSig = sig;
+          state.settings.sync.lastError = null;
+          syncStatusText = '';
+          saveState(false);
+          return { ok: true, updatedAt: state.settings.sync.lastSyncedAt };
+        } catch (err) {
+          const msg = err && err.message ? err.message : '네트워크 오류가 발생했어요.';
+          state.settings.sync.lastError = msg;
+          syncStatusText = '';
+          saveState(false);
+          return { ok: false, error: msg };
+        } finally {
+          syncInFlight = false;
+          if (currentTab === 'share' || currentTab === 'today') render();
+        }
+      }
+
+      async function fetchPartnerLatest(conn, silent = false) {
+        if (!conn || !conn.u || !conn.k) return { ok: false, error: '연결 정보가 올바르지 않아요.' };
+        if (partnerFetchInFlight) return { ok: false };
+        partnerFetchInFlight = true;
+        partnerFetchError = '';
+        if (!silent) render();
+
+        try {
+          const url = `${conn.u}?action=read&key=${encodeURIComponent(conn.k)}&t=${Date.now()}`;
+          const res = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store' });
+          const text = await res.text();
+          let data;
+          try {
+            data = JSON.parse(text);
+          } catch (parseErr) {
+            throw new Error('서버 응답을 읽지 못했어요. 배포 권한을 확인해 주세요.');
+          }
+          if (!data || !data.ok) {
+            const code = (data && data.error) || 'UNKNOWN';
+            if (code === 'UNAUTHORIZED') throw new Error('읽기 권한이 만료되었거나 비밀키가 변경됐어요. 새 링크를 요청해 주세요.');
+            throw new Error(`불러오기 실패: ${code}`);
+          }
+          if (data.empty || !data.payload) {
+            partnerFetchError = '아직 업로드된 주기 요약이 없어요. 상대방이 한 번 동기화하면 바로 표시됩니다.';
+            return { ok: true, empty: true };
+          }
+          const fetchedAt = new Date().toISOString();
+          if (partnerSaved && partnerSaved.mode === 'sync' && partnerSaved.k === conn.k && partnerSaved.u === conn.u) {
+            partnerSaved.cachedPayload = data.payload;
+            partnerSaved.lastFetchedAt = fetchedAt;
+            partnerSaved.serverUpdatedAt = data.updatedAt || fetchedAt;
+            if (data.payload.l) partnerSaved.l = data.payload.l;
+            savePartnerConfig(partnerSaved);
+          } else if (livePreviewConn && livePreviewConn.k === conn.k) {
+            livePreviewData = data.payload;
+            livePreviewUpdatedAt = data.updatedAt || fetchedAt;
+          }
+          partnerFetchError = '';
+          return { ok: true, payload: data.payload, updatedAt: data.updatedAt };
+        } catch (err) {
+          partnerFetchError = (err && err.message) ? err.message : '오프라인 상태라 마지막 저장 정보를 표시 중이에요.';
+          return { ok: false, error: partnerFetchError };
+        } finally {
+          partnerFetchInFlight = false;
+          render();
+        }
+      }
+
+      function deriveLivePartnerState(data) {
+        const today = todayStr();
+        const gValid = data.g && parseDate(data.g);
+        const elapsed = gValid ? diffDays(data.g, today) : 0;
+        const liveCd = data.cd ? Math.max(1, Number(data.cd) + elapsed) : null;
+        const liveDaysUntil = data.np ? diffDays(today, data.np) : null;
+        const liveDelay = (liveDaysUntil !== null && liveDaysUntil < 0) ? Math.abs(liveDaysUntil) : 0;
+        const cycleStart = (data.cd && gValid) ? addDays(data.g, -(Number(data.cd) - 1)) : null;
+        const periodLen = Number(data.ap) || 5;
+
+        let pk = data.pk || 'follicular';
+        let ph = data.ph || '예측 정보';
+        let tip = data.tp || '';
+
+        if (elapsed !== 0) {
+          if (data.np && cycleStart && diffDays(cycleStart, today) >= 0 && diffDays(cycleStart, today) < periodLen) {
+            pk = 'period'; ph = '생리 중';
+          } else if (liveDelay > 0) {
+            pk = 'delayed'; ph = '생리 지연';
+          } else if (data.ov && today === data.ov) {
+            pk = 'ovulation'; ph = '배란 예정일';
+          } else if (data.fs && data.fe && today >= data.fs && today <= data.fe) {
+            pk = 'fertile'; ph = '가임기';
+          } else if (liveDaysUntil !== null && liveDaysUntil >= 0 && liveDaysUntil <= 3) {
+            pk = 'pms'; ph = '생리 임박';
+          } else if (data.fs && today < data.fs) {
+            pk = 'follicular'; ph = '난포기';
+          } else if (data.fe && today > data.fe && data.np && today < data.np) {
+            pk = 'luteal'; ph = '황체기';
+          }
+          if (tip) tip = getPartnerTip(pk);
+        }
+
+        return { liveCd, liveDaysUntil, liveDelay, pk, ph, tip, cycleStart, periodLen, elapsed };
+      }
+
+      function renderPartnerMiniCalendar(data, monthOffset = 0) {
+        if (!data.np && !data.ov) return '';
+        const base = new Date();
+        const target = new Date(base.getFullYear(), base.getMonth() + monthOffset, 1, 12, 0, 0, 0);
+        const y = target.getFullYear();
+        const m = target.getMonth();
+        const startWd = target.getDay();
+        const dim = new Date(y, m + 1, 0).getDate();
+        const prevDim = new Date(y, m, 0).getDate();
+        const today = todayStr();
+
+        const periodSet = new Set();
+        const predSet = new Set();
+        const fertileSet = new Set();
+        const ovSet = new Set();
+
+        const cycleLen = Number(data.ac) || 28;
+        const pLen = Number(data.ap) || 5;
+        const cycleStart = (data.np && data.cd && data.g && parseDate(data.g)) ? addDays(data.g, -(Number(data.cd) - 1)) : null;
+
+        if (data.np && cycleStart) {
+          for (let j = 0; j < pLen; j++) {
+            const d = addDays(cycleStart, j);
+            if (d <= today) periodSet.add(d);
+            else predSet.add(d);
+          }
+        }
+        const cyclesToDraw = data.ac ? 3 : 1;
+        for (let k = 0; k < cyclesToDraw; k++) {
+          if (data.np) {
+            const pStart = addDays(data.np, k * cycleLen);
+            for (let j = 0; j < pLen; j++) predSet.add(addDays(pStart, j));
+          }
+          if (data.ov && data.fs && data.fe) {
+            const ov = addDays(data.ov, k * cycleLen);
+            const fStart = addDays(data.fs, k * cycleLen);
+            const fEnd = addDays(data.fe, k * cycleLen);
+            let cur = fStart;
+            while (cur <= fEnd) {
+              fertileSet.add(cur);
+              cur = addDays(cur, 1);
+            }
+            ovSet.add(ov);
+          }
+        }
+
+        const cells = [];
+        for (let i = startWd - 1; i >= 0; i--) {
+          const d = new Date(y, m - 1, prevDim - i, 12, 0, 0, 0);
+          cells.push({ date: formatDate(d), day: d.getDate(), other: true });
+        }
+        for (let d = 1; d <= dim; d++) {
+          cells.push({ date: formatDate(new Date(y, m, d, 12, 0, 0, 0)), day: d, other: false });
+        }
+        let nxt = 1;
+        while (cells.length % 7 !== 0) {
+          cells.push({ date: formatDate(new Date(y, m + 1, nxt++, 12, 0, 0, 0)), day: nxt - 1, other: true });
+        }
+
+        const gridHtml = cells.map((c) => {
+          const cls = ['cal-cell', 'readonly'];
+          if (c.other) cls.push('other');
+          if (periodSet.has(c.date)) cls.push('is-period');
+          else if (predSet.has(c.date)) cls.push('is-pred-period');
+          else if (ovSet.has(c.date)) cls.push('is-ovulation');
+          else if (fertileSet.has(c.date)) cls.push('is-fertile');
+          if (c.date === today) cls.push('is-today');
+          return `<div class="${cls.join(' ')}"><span class="tabular">${c.day}</span></div>`;
+        }).join('');
+
+        return `
+          <div class="card">
+            <div class="cal-header" style="margin-bottom:10px;">
+              <div class="cal-month tabular" style="font-size:16px;">${y}년 ${m + 1}월</div>
+              <div class="cal-nav">
+                <button class="icon-btn" id="pcal-prev" aria-label="이전 달">${ICONS.chevL}</button>
+                <button class="icon-btn" id="pcal-next" aria-label="다음 달">${ICONS.chevR}</button>
+              </div>
+            </div>
+            <div class="weekdays">
+              <div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div>
+            </div>
+            <div class="cal-grid">${gridHtml}</div>
+            <div class="legend" style="margin-top:10px;padding-top:10px;">
+              ${data.np ? `<span class="legend-item"><span class="swatch" style="background:var(--period-pred-bg);border:1px dashed var(--period-pred-border);"></span>생리 예정</span>` : ''}
+              ${data.ov ? `<span class="legend-item"><span class="swatch" style="background:var(--fertile-bg);"></span>가임기</span><span class="legend-item"><span class="swatch" style="background:var(--ovul-bg);border:1px solid var(--ovul);"></span>배란 예정</span>` : ''}
+            </div>
+          </div>
+        `;
       }
 
       // ============================================================
@@ -1681,6 +2287,10 @@
       let calMonth = new Date().getMonth(); // 0..11
       let showEvidence = false;
       let sharedView = parseShareFromHash();
+      let partnerSaved = loadPartnerConfig();
+      let livePreviewConn = null;
+      let livePreviewData = null;
+      let livePreviewUpdatedAt = null;
       let isPinUnlocked = !state.settings.pinHash;
       let pinEntry = '';
       let pinError = '';
@@ -1690,18 +2300,64 @@
       let onboardCycle = 28;
       let onboardPeriod = 5;
       let generatedShareUrl = '';
+      let generatedSyncUrl = '';
       let partnerPreviewMode = false;
+
+      function applyIncomingSyncHash() {
+        const incoming = parseSyncFromHash();
+        if (!incoming) return false;
+        if (hasOwnerRecord()) {
+          // Owner testing their own link -> live preview only (do not overwrite owner mode)
+          livePreviewConn = incoming;
+          livePreviewData = null;
+          livePreviewUpdatedAt = null;
+          partnerPreviewMode = false;
+          fetchPartnerLatest(incoming, false);
+        } else {
+          // Partner device -> persist permanently so Home Screen install opens straight into Read-Only Live App!
+          const keepCache = (partnerSaved && partnerSaved.u === incoming.u && partnerSaved.k === incoming.k)
+            ? partnerSaved.cachedPayload : null;
+          partnerSaved = {
+            mode: 'sync',
+            u: incoming.u,
+            k: incoming.k,
+            l: incoming.l,
+            cachedPayload: keepCache,
+            lastFetchedAt: partnerSaved ? partnerSaved.lastFetchedAt : null,
+            serverUpdatedAt: partnerSaved ? partnerSaved.serverUpdatedAt : null
+          };
+          savePartnerConfig(partnerSaved);
+          fetchPartnerLatest(partnerSaved, false);
+        }
+        return true;
+      }
+
+      applyIncomingSyncHash();
 
       window.addEventListener('beforeinstallprompt', (e) => {
         e.preventDefault();
         deferredInstallPrompt = e;
-        if (currentTab === 'settings') render();
+        render();
       });
 
       window.addEventListener('hashchange', () => {
         sharedView = parseShareFromHash();
-        partnerPreviewMode = false;
+        const handledSync = applyIncomingSyncHash();
+        if (!handledSync) {
+          livePreviewConn = null;
+          partnerPreviewMode = false;
+        }
         render();
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          if (partnerSaved && partnerSaved.mode === 'sync' && !hasOwnerRecord()) {
+            fetchPartnerLatest(partnerSaved, true);
+          } else if (livePreviewConn) {
+            fetchPartnerLatest(livePreviewConn, true);
+          }
+        }
       });
 
       window.addEventListener('scroll', () => {
@@ -1760,7 +2416,8 @@
         spark: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3Z"/></svg>`,
         note: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3" stroke-linecap="round"/></svg>`,
         chevL: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M15 6l-6 6 6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-        chevR: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+        chevR: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        refresh: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round"/><path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round"/></svg>`
       };
 
       // ============================================================
@@ -2330,88 +2987,252 @@
         });
       }
 
-      function renderPartnerView(data, isPreview = false) {
+      function renderPartnerView(data, mode = 'snapshot') {
+        // mode: 'snapshot' | 'preview' | 'live_sync' | 'live_preview'
+        const isLive = (mode === 'live_sync' || mode === 'live_preview');
+        const isPreview = (mode === 'preview' || mode === 'live_preview');
+        const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
         const root = document.getElementById('app');
-        const pk = data.pk || 'follicular';
-        let color = '#6F655F', bg = '#F4F0EC';
-        if (pk === 'period' || pk === 'pms') { color = '#A6524E'; bg = '#F8E9E8'; }
-        else if (pk === 'fertile') { color = '#456956'; bg = '#E7F0EB'; }
-        else if (pk === 'ovulation') { color = '#825921'; bg = '#F9EFE0'; }
-        else if (pk === 'delayed') { color = '#8C5A1E'; bg = '#FBF3E7'; }
 
-        const daysUntil = data.np ? diffDays(todayStr(), data.np) : null;
+        const titleLabel = (data && data.l) || (partnerSaved && partnerSaved.l) || (livePreviewConn && livePreviewConn.l) || '리듬 노트';
+
+        if (!data) {
+          root.innerHTML = `
+            <div class="topbar">
+              <div class="brand">
+                <div class="brand-dot">${ICONS.moon}</div>
+                <span>${esc(titleLabel)}</span>
+              </div>
+              <div class="topbar-right">
+                ${isLive ? `<button class="icon-btn ${partnerFetchInFlight ? 'spin' : ''}" id="btn-partner-refresh" aria-label="새로고침">${ICONS.refresh}</button>` : ''}
+                <span class="privacy-pill">${ICONS.lock} 읽기 전용</span>
+              </div>
+            </div>
+            <div class="content">
+              <div class="card hero-card">
+                <div style="font-size:16px;font-weight:700;margin-bottom:8px;">
+                  ${partnerFetchInFlight ? '최신 정보를 불러오는 중...' : '표시할 요약 정보가 아직 없어요'}
+                </div>
+                <p class="small sub" style="margin:0 0 14px;line-height:1.55;">
+                  ${partnerFetchError ? esc(partnerFetchError) : '잠시 후 새로고침을 눌러 주세요. 연결이 완료되면 이 화면에 자동으로 표시됩니다.'}
+                </p>
+                ${isLive ? `<button class="btn primary sm full" id="btn-partner-retry">다시 불러오기</button>` : ''}
+              </div>
+              ${!isStandalone && !isPreview ? `
+                <div class="card">
+                  <div class="card-title">홈 화면에 앱으로 설치하기</div>
+                  ${deferredInstallPrompt ? `<button class="btn sage full sm mb-8" id="btn-partner-install">앱으로 홈 화면에 설치</button>` : ''}
+                  <div class="xs sub" style="line-height:1.6;">
+                    연결 정보가 이미 기기에 저장되어 있어요. 그대로 홈 화면에 추가해도 앱을 열 때마다 최신 정보를 자동으로 불러옵니다.<br>
+                    <strong>• 안드로이드:</strong> 메뉴(⋮ 또는 ≡) → <strong>홈 화면에 추가 / 앱 설치</strong><br>
+                    <strong>• 아이폰 (Safari):</strong> 공유 버튼 → <strong>홈 화면에 추가</strong>
+                  </div>
+                </div>
+              ` : ''}
+              <div style="text-align:center;margin-top:8px;">
+                <button class="btn subtle" id="exit-partner">${isPreview ? '내 기록으로 돌아가기' : '본인 기록용 앱으로 전환'}</button>
+              </div>
+            </div>
+          `;
+          bindPartnerEvents(mode);
+          return;
+        }
+
+        const live = deriveLivePartnerState(data);
+        let color = '#6F655F', bg = '#F4F0EC';
+        if (live.pk === 'period' || live.pk === 'pms') { color = '#A6524E'; bg = '#F8E9E8'; }
+        else if (live.pk === 'fertile') { color = '#456956'; bg = '#E7F0EB'; }
+        else if (live.pk === 'ovulation') { color = '#825921'; bg = '#F9EFE0'; }
+        else if (live.pk === 'delayed') { color = '#8C5A1E'; bg = '#FBF3E7'; }
+
+        const updatedStamp = (mode === 'live_sync' && partnerSaved)
+          ? (partnerSaved.serverUpdatedAt || data.syncedAt || partnerSaved.lastFetchedAt)
+          : (mode === 'live_preview' ? (livePreviewUpdatedAt || data.syncedAt) : null);
+
+        const bannerText = isLive
+          ? (partnerFetchInFlight
+            ? '최신 정보 확인 중...'
+            : (partnerFetchError
+              ? partnerFetchError
+              : (updatedStamp ? `자동 동기화됨 · 마지막 갱신 ${formatTsShort(updatedStamp)}` : '자동 동기화 연결됨')))
+          : `${formatKrFull(data.g)} 기준으로 생성된 스냅샷 링크입니다.`;
+
+        const staleDays = data.g && parseDate(data.g) ? diffDays(data.g, todayStr()) : 0;
 
         root.innerHTML = `
           <div class="topbar">
             <div class="brand">
               <div class="brand-dot">${ICONS.moon}</div>
-              <span>${esc(data.l || '리듬 노트')}</span>
+              <span>${esc(titleLabel)}</span>
             </div>
-            <span class="privacy-pill">${ICONS.lock} 읽기 전용</span>
+            <div class="topbar-right">
+              ${isLive ? `<button class="icon-btn ${partnerFetchInFlight ? 'spin' : ''}" id="btn-partner-refresh" aria-label="새로고침">${ICONS.refresh}</button>` : ''}
+              <span class="privacy-pill">${ICONS.lock} 읽기 전용</span>
+            </div>
           </div>
           <div class="content">
-            <div class="banner partner">
-              <div>
-                <strong>${isPreview ? '파트너 화면 미리보기' : '파트너 공유 보기 (읽기 전용)'}</strong>
-                <div class="xs" style="margin-top:2px;">${esc(formatKrFull(data.g))} 기준으로 생성된 링크입니다. 기기 간 서버 전송 없이 URL로만 전달되었어요.</div>
+            <div class="banner ${partnerFetchError ? 'warn' : 'partner'}" style="align-items:center;">
+              <div style="min-width:0;">
+                <strong style="display:flex;align-items:center;gap:6px;">
+                  ${isLive ? `<span class="sync-dot ${partnerFetchInFlight ? 'syncing' : (partnerFetchError ? 'err' : 'ok')}"></span>` : ''}
+                  ${isPreview ? (isLive ? '실시간 파트너 화면 미리보기' : '파트너 화면 미리보기') : (isLive ? '실시간 공유 보기 (읽기 전용)' : '파트너 공유 보기 (읽기 전용)')}
+                </strong>
+                <div class="xs" style="margin-top:2px;">${esc(bannerText)}</div>
               </div>
             </div>
+
+            ${staleDays >= 35 ? `
+              <div class="banner warn xs">마지막 업데이트로부터 ${staleDays}일이 지났어요. 상대방이 앱을 열어 기록을 갱신하면 여기에 자동으로 반영됩니다.</div>
+            ` : ''}
 
             <div class="card hero-card">
               <div class="phase-pill" style="background:${bg};color:${color};padding:6px 14px;font-size:13px;">
-                ${data.lh ? 'LH 보정 · ' : ''}${esc(data.ph)}
+                ${data.lh ? 'LH 보정 · ' : ''}${esc(live.ph)}
               </div>
               <div style="font-size:34px;font-weight:800;letter-spacing:-0.03em;margin:10px 0 4px;" class="tabular">
-                ${data.dl > 0 ? `D+${data.dl}` : (daysUntil !== null ? (daysUntil <= 0 ? 'D-Day' : `D-${daysUntil}`) : `${data.cd || '-'}일차`)}
+                ${live.liveDelay > 0 ? `D+${live.liveDelay}` : (live.liveDaysUntil !== null ? (live.liveDaysUntil === 0 ? 'D-Day' : `D-${live.liveDaysUntil}`) : `${live.liveCd || '-'}일차`)}
               </div>
               <div class="small sub">
-                ${data.dl > 0 ? '예정일 경과' : (data.np ? `다음 생리 예정 · 주기 ${data.cd || '-'}일차` : `현재 주기 ${data.cd || '-'}일차`)}
+                ${live.liveDelay > 0 ? '예정일 경과' : (data.np ? `다음 생리 예정 · 주기 ${live.liveCd || '-'}일차` : `현재 주기 ${live.liveCd || '-'}일차`)}
               </div>
 
-              <div class="stat-row" style="grid-template-columns:repeat(${(data.np ? 1 : 0) + (data.ov ? 1 : 0) || 1},1fr);margin-top:20px;">
-                ${data.np ? `
-                  <div class="stat-box">
-                    <div class="lbl">다음 생리 예정</div>
-                    <div class="val tabular">${esc(formatKrCompact(data.np))}</div>
-                    <div class="sub tabular">±${data.er ?? 2}일</div>
-                  </div>
-                ` : ''}
-                ${data.ov ? `
-                  <div class="stat-box">
-                    <div class="lbl">배란 예정일</div>
-                    <div class="val tabular">${esc(formatKrCompact(data.ov))}</div>
-                    <div class="sub tabular">가임기 ${esc(formatKrCompact(data.fs))}~${esc(formatKrCompact(data.fe))}</div>
-                  </div>
-                ` : ''}
-              </div>
+              ${(data.np || data.ov) ? `
+                <div class="stat-row" style="grid-template-columns:repeat(${(data.np ? 1 : 0) + (data.ov ? 1 : 0)},1fr);margin-top:20px;">
+                  ${data.np ? `
+                    <div class="stat-box">
+                      <div class="lbl">다음 생리 예정</div>
+                      <div class="val tabular">${esc(formatKrCompact(data.np))}</div>
+                      <div class="sub tabular">±${data.er ?? 2}일</div>
+                    </div>
+                  ` : ''}
+                  ${data.ov ? `
+                    <div class="stat-box">
+                      <div class="lbl">배란 예정일</div>
+                      <div class="val tabular">${esc(formatKrCompact(data.ov))}</div>
+                      <div class="sub tabular">가임기 ${esc(formatKrCompact(data.fs))}~${esc(formatKrCompact(data.fe))}</div>
+                    </div>
+                  ` : ''}
+                </div>
+              ` : ''}
 
               ${data.ac ? `
                 <div class="xs muted mt-8 tabular">평균 주기 ${data.ac}일 · 평균 생리 기간 ${data.ap}일</div>
               ` : ''}
             </div>
 
-            ${data.tp ? `
+            ${renderPartnerMiniCalendar(data, partnerCalOffset)}
+
+            ${live.tip ? `
               <div class="card">
                 <div class="card-title">배려 포인트</div>
-                <p class="small sub" style="margin:0;line-height:1.6;">${esc(data.tp)}</p>
+                <p class="small sub" style="margin:0;line-height:1.6;">${esc(live.tip)}</p>
               </div>
             ` : ''}
 
-            <div class="card" style="background:var(--bg);text-align:center;">
-              <p class="xs muted" style="margin:0 0 12px;">민감한 증상·메모·기초체온 기록은 공유 링크에 포함되지 않습니다.<br>실시간 자동 동기화가 필요하면 변동 시 새 링크를 받아 보세요.</p>
-              <button class="btn outline sm full" id="exit-partner">${isPreview ? '미리보기 종료하고 돌아가기' : '내 기록 화면으로 이동'}</button>
+            ${!isStandalone && !isPreview ? `
+              <div class="card">
+                <div class="card-title">진짜 앱처럼 홈 화면에 설치하기</div>
+                ${deferredInstallPrompt ? `<button class="btn sage full sm mb-8" id="btn-partner-install">홈 화면에 앱 설치하기</button>` : ''}
+                <div class="xs sub" style="line-height:1.6;">
+                  ${isLive
+                    ? '고정 연결 정보가 이 기기에 저장됐어요! 그대로 <strong>홈 화면에 추가</strong>하면 주소창 없는 독립 앱으로 설치되고, 열 때마다 최신 정보로 자동 갱신됩니다.'
+                    : '이 화면을 기기에 읽기 전용으로 저장해 두고 싶으면 아래 버튼을 먼저 눌러 주세요.'}
+                  <div style="margin-top:6px;">
+                    <strong>• 갤럭시 (삼성 인터넷 / 크롬):</strong> 메뉴(≡ 또는 ⋮) → <strong>홈 화면에 추가 / 앱 설치</strong><br>
+                    <strong>• 아이폰 (Safari):</strong> 공유 버튼 → <strong>홈 화면에 추가</strong>
+                  </div>
+                </div>
+                ${!isLive && mode === 'snapshot' ? `
+                  <button class="btn outline sm full mt-8" id="btn-pin-snapshot">이 요약 화면을 기기에 고정 저장</button>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            <div class="card" style="background:var(--bg);text-align:center;padding:14px;">
+              <p class="xs muted" style="margin:0 0 8px;">민감한 증상·메모·기초체온 기록은 절대 공유되지 않습니다.</p>
+              <button class="btn ${isPreview ? 'outline sm full' : 'subtle'}" id="exit-partner">
+                ${isPreview ? '미리보기 종료하고 내 기록으로 돌아가기' : '혹시 내 주기 기록용으로 전환하기'}
+              </button>
             </div>
           </div>
         `;
 
-        document.getElementById('exit-partner').addEventListener('click', () => {
-          partnerPreviewMode = false;
-          if (window.location.hash.startsWith('#share=')) {
-            history.replaceState(null, '', window.location.pathname + window.location.search);
-          }
-          sharedView = null;
-          render();
-        });
+        bindPartnerEvents(mode, data);
+      }
+
+      function bindPartnerEvents(mode, data = null) {
+        const refBtn = document.getElementById('btn-partner-refresh');
+        if (refBtn) {
+          refBtn.addEventListener('click', () => {
+            const conn = mode === 'live_sync' ? partnerSaved : livePreviewConn;
+            if (conn) fetchPartnerLatest(conn, false);
+          });
+        }
+        const retryBtn = document.getElementById('btn-partner-retry');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => {
+            const conn = mode === 'live_sync' ? partnerSaved : livePreviewConn;
+            if (conn) fetchPartnerLatest(conn, false);
+          });
+        }
+        const prevBtn = document.getElementById('pcal-prev');
+        if (prevBtn) prevBtn.addEventListener('click', () => { partnerCalOffset--; render(); });
+        const nextBtn = document.getElementById('pcal-next');
+        if (nextBtn) nextBtn.addEventListener('click', () => { partnerCalOffset++; render(); });
+
+        const instBtn = document.getElementById('btn-partner-install');
+        if (instBtn && deferredInstallPrompt) {
+          instBtn.addEventListener('click', async () => {
+            deferredInstallPrompt.prompt();
+            await deferredInstallPrompt.userChoice;
+            deferredInstallPrompt = null;
+            render();
+          });
+        }
+
+        const pinBtn = document.getElementById('btn-pin-snapshot');
+        if (pinBtn && data) {
+          pinBtn.addEventListener('click', () => {
+            partnerSaved = { mode: 'snapshot', l: data.l || '리듬 노트', cachedPayload: data, lastFetchedAt: new Date().toISOString() };
+            savePartnerConfig(partnerSaved);
+            if (window.location.hash.startsWith('#share=')) {
+              history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+            sharedView = null;
+            showToast('기기에 읽기 전용으로 저장했어요! 이제 홈 화면에 추가하세요.');
+            render();
+          });
+        }
+
+        const exitBtn = document.getElementById('exit-partner');
+        if (exitBtn) {
+          exitBtn.addEventListener('click', () => {
+            if (mode === 'preview' || mode === 'live_preview') {
+              partnerPreviewMode = false;
+              livePreviewConn = null;
+              livePreviewData = null;
+              if (window.location.hash.startsWith('#sync=') || window.location.hash.startsWith('#share=')) {
+                history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+              render();
+              return;
+            }
+            showConfirmModal({
+              title: '읽기 전용 공유 보기를 해제할까요?',
+              body: '해제하면 이 기기가 본인 주기 기록 모드로 바뀝니다. 다시 상대방 정보를 보려면 공유 링크를 다시 열면 됩니다.',
+              confirmLabel: '전환하기',
+              onConfirm: () => {
+                partnerSaved = null;
+                savePartnerConfig(null);
+                sharedView = null;
+                if (window.location.hash.startsWith('#sync=') || window.location.hash.startsWith('#share=')) {
+                  history.replaceState(null, '', window.location.pathname + window.location.search);
+                }
+                render();
+              }
+            });
+          });
+        }
       }
 
       function renderTodayTab(pred) {
@@ -2674,36 +3495,112 @@
 
           <div class="card">
             <div class="card-title">
-              <span>파트너·가족 공유</span>
-              <span class="badge lh">서버 미전송</span>
+              <span>공유할 항목 선택</span>
+              <span class="badge lh">증상·메모 제외</span>
             </div>
-            <p class="xs sub" style="margin:-6px 0 10px;line-height:1.5;">
-              공유 링크는 URL 해시(<code>#share=...</code>) 안에 요약만 담아 전달합니다. HTTP 서버로 전송되지 않으며, 증상·메모·체온은 절대 포함되지 않아요.
+            <p class="xs sub" style="margin:-6px 0 8px;line-height:1.5;">
+              체크한 요약 정보만 공유·자동 동기화됩니다. 생리 증상, 메모, 기초체온 기록은 <strong>절대 외부로 나가지 않습니다.</strong>
             </p>
-
-            ${isLocalFile ? `
-              <div class="banner warn xs" style="margin-bottom:10px;">
-                현재 파일(<code>file://</code>)로 열려 있어 링크 공유가 다른 기기에서 열리지 않습니다. Netlify Drop / GitHub Pages 배포 주소에서 링크를 생성하면 파트너 폰에서도 바로 열립니다.
-              </div>
-            ` : ''}
-
             <label class="check-row"><input type="checkbox" id="sh-opt-period" ${shOpts.includePeriod ? 'checked' : ''}><span>다음 생리 예정일 · 지연 정보 포함</span></label>
             <label class="check-row"><input type="checkbox" id="sh-opt-fertile" ${shOpts.includeFertile ? 'checked' : ''}><span>가임기 · 배란 예정일 포함</span></label>
             <label class="check-row"><input type="checkbox" id="sh-opt-stats" ${shOpts.includeStats ? 'checked' : ''}><span>평균 주기 · 생리 기간 포함</span></label>
             <label class="check-row"><input type="checkbox" id="sh-opt-tip" ${shOpts.includeTip ? 'checked' : ''}><span>시기별 배려 한마디 포함</span></label>
-
             <div class="share-preview-box">${pred.hasData ? esc(buildShareText(pred)) : '기록을 입력하면 공유 요약이 생성돼요.'}</div>
+            <button class="btn outline sm full" id="btn-copy-text">텍스트 요약 복사</button>
+          </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-              <button class="btn outline sm" id="btn-copy-text">텍스트 요약 복사</button>
-              <button class="btn dark sm" id="btn-gen-link">공유 링크 생성</button>
+          <div class="card">
+            <div class="card-title">
+              <span>실시간 자동 동기화 (평생 고정 링크)</span>
+              <span class="badge ${state.settings.sync.enabled && state.settings.sync.scriptUrl ? 'ok' : 'manual'}">
+                ${state.settings.sync.enabled && state.settings.sync.scriptUrl ? '연결됨' : '미설정'}
+              </span>
+            </div>
+            <p class="xs sub" style="margin:-6px 0 10px;line-height:1.55;">
+              내 Google 시트(Apps Script)에 위 요약 1줄만 자동 저장됩니다. 상대방에게 <strong>고정 링크 1개</strong>만 보내 두면, 상대방이 앱을 열 때마다 알아서 최신 날짜가 보입니다.
+            </p>
+
+            ${state.settings.sync.enabled && state.settings.sync.scriptUrl ? `
+              <div class="sync-status-row">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                  <span class="sync-dot ${syncInFlight ? 'syncing' : (state.settings.sync.lastError ? 'err' : 'ok')}"></span>
+                  <span class="tabular" style="overflow:hidden;text-overflow:ellipsis;">
+                    ${syncInFlight ? '동기화 중...' : (state.settings.sync.lastError ? '동기화 오류' : (state.settings.sync.lastSyncedAt ? `마지막 동기화 ${formatTsShort(state.settings.sync.lastSyncedAt)}` : '아직 동기화 전'))}
+                  </span>
+                </div>
+                <button class="btn outline sm" id="btn-sync-now" style="padding:5px 10px;font-size:12px;flex-shrink:0;">지금 동기화</button>
+              </div>
+              ${state.settings.sync.lastError ? `<div class="banner warn xs" style="margin-bottom:10px;">${esc(state.settings.sync.lastError)}</div>` : ''}
+            ` : ''}
+
+            <div class="row-between mb-8">
+              <div class="small" style="font-weight:600;">자동 동기화 켜기</div>
+              <label class="switch">
+                <input type="checkbox" id="sync-enabled" ${state.settings.sync.enabled ? 'checked' : ''}>
+                <span class="slider"></span>
+              </label>
             </div>
 
+            <div class="field">
+              <label for="sync-url">Google Apps Script 웹 앱 URL (<code>/exec</code>)</label>
+              <input type="url" class="input tabular" id="sync-url" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(state.settings.sync.scriptUrl)}">
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+              <button class="btn outline sm" id="btn-copy-gas">Apps Script 코드 복사</button>
+              <button class="btn dark sm" id="btn-save-sync">저장 · 연결 테스트</button>
+            </div>
+
+            <button class="details-toggle" id="btn-toggle-sync-guide" style="padding:4px 0;font-size:12.5px;color:var(--text-sub);">
+              <span>처음 설정하는 3단계 방법 보기</span>
+              <span>${showSyncGuide ? '접기 ▲' : '열기 ▼'}</span>
+            </button>
+            ${showSyncGuide ? `
+              <div class="evidence-body" style="margin-top:8px;padding-top:8px;">
+                <ol class="mini-steps">
+                  <li>새 Google 스프레드시트를 만들고 <strong>확장 프로그램 → Apps Script</strong>를 엽니다.</li>
+                  <li>기존 코드를 지우고 위 <strong>[Apps Script 코드 복사]</strong>로 복사한 코드를 붙여 넣어 저장합니다. (쓰기·읽기 비밀키 2개가 자동으로 들어가 있어요!)</li>
+                  <li><strong>배포 → 새 배포 → 웹 앱</strong> 선택 → 실행 사용자: <strong>나</strong>, 액세스 권한: <strong>모든 사용자</strong> → 배포 후 나온 <code>.../exec</code> 주소를 위 칸에 붙여 넣고 <strong>[저장 · 연결 테스트]</strong>를 누릅니다.</li>
+                </ol>
+                <div class="mt-8">
+                  <div class="xs muted mb-8">현재 기기 비밀키 (자동 생성됨 · 수정할 때만 확인)</div>
+                  <div class="xs sub" style="margin-bottom:4px;">쓰기키 (내 폰 전용 · 공유 금지)</div>
+                  <div class="sync-key-box mb-8">${esc(state.settings.sync.writeKey || '코드 복사 시 자동 생성')}</div>
+                  <div class="xs sub" style="margin-bottom:4px;">읽기키 (상대방 링크에 포함됨)</div>
+                  <div class="sync-key-box mb-8">${esc(state.settings.sync.readKey || '코드 복사 시 자동 생성')}</div>
+                  <button class="btn outline sm full" id="btn-regen-keys">비밀키 새로 발급 (기존 링크 폐기)</button>
+                  <div class="xs muted mt-8">※ 키를 새로 발급하면 코드를 다시 복사해 Apps Script에서 <strong>[배포 관리 → 수정 → 새 버전]</strong>으로 재배포해야 합니다.</div>
+                </div>
+              </div>
+            ` : ''}
+
+            ${state.settings.sync.scriptUrl && state.settings.sync.readKey ? `
+              <div class="divider-line"></div>
+              <div style="font-size:13.5px;font-weight:700;margin-bottom:6px;">상대방에게 보낼 평생 고정 링크</div>
+              ${isLocalFile ? `<div class="banner warn xs mb-8">GitHub Pages 배포 주소에서 링크를 생성해야 상대방 폰에서 열립니다.</div>` : ''}
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <button class="btn sage sm" id="btn-gen-sync-link">고정 링크 복사</button>
+                <button class="btn outline sm" id="btn-preview-live">실시간 화면 테스트</button>
+              </div>
+              ${generatedSyncUrl ? `<div class="share-url-box tabular">${esc(generatedSyncUrl)}</div>` : ''}
+              <div class="xs muted mt-8">상대방이 이 링크를 한 번 열고 <strong>홈 화면에 추가</strong>하면, 진짜 앱처럼 설치되고 열 때마다 최신 정보가 자동 표시됩니다.</div>
+            ` : ''}
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>일회성 스냅샷 링크 (서버 미사용)</span>
+              <span class="badge manual">수동 갱신</span>
+            </div>
+            <p class="xs sub" style="margin:-6px 0 10px;">
+              Google 시트 연결 없이 지금 상태만 URL 해시(<code>#share=...</code>)에 담아 가볍게 한 번 보낼 때 사용합니다.
+            </p>
+            <button class="btn outline sm full" id="btn-gen-link">스냅샷 링크 생성</button>
             ${generatedShareUrl ? `
               <div class="share-url-box tabular">${esc(generatedShareUrl)}</div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                <button class="btn sage sm" id="btn-copy-link">링크 복사</button>
-                <button class="btn outline sm" id="btn-preview-partner">파트너 화면 미리보기</button>
+                <button class="btn dark sm" id="btn-copy-link">링크 복사</button>
+                <button class="btn outline sm" id="btn-preview-partner">화면 미리보기</button>
               </div>
             ` : ''}
           </div>
@@ -2849,13 +3746,22 @@
       // 14. Master Render & Event Binding
       // ============================================================
       function render() {
+        if (livePreviewConn) {
+          renderPartnerView(livePreviewData, 'live_preview');
+          return;
+        }
         if (sharedView) {
-          renderPartnerView(sharedView, false);
+          renderPartnerView(sharedView, 'snapshot');
+          return;
+        }
+        if (partnerSaved && !hasOwnerRecord()) {
+          const mode = partnerSaved.mode === 'sync' ? 'live_sync' : 'snapshot';
+          renderPartnerView(partnerSaved.cachedPayload, mode);
           return;
         }
         if (partnerPreviewMode) {
           const pred = computePrediction(state);
-          renderPartnerView(buildSharePayload(pred, state.settings.shareOptions, state.settings.appLabel), true);
+          renderPartnerView(buildSharePayload(pred, state.settings.shareOptions, state.settings.appLabel), 'preview');
           return;
         }
         if (!isPinUnlocked) {
@@ -2883,7 +3789,11 @@
               <div class="brand-dot">${ICONS.moon}</div>
               <span>${esc(state.settings.appLabel || '리듬 노트')}</span>
             </div>
-            <span class="privacy-pill">${ICONS.lock} 기기 내 저장</span>
+            <span class="privacy-pill">
+              ${state.settings.sync.enabled && state.settings.sync.scriptUrl
+                ? `<span class="sync-dot ${syncInFlight ? 'syncing' : (state.settings.sync.lastError ? 'err' : 'ok')}"></span> 자동 동기화`
+                : `${ICONS.lock} 기기 내 저장`}
+            </span>
           </div>
 
           <main class="content">
@@ -2975,7 +3885,10 @@
               state.settings[path][key] = e.target.checked;
               generatedShareUrl = '';
               saveState(false);
-              if (path === 'shareOptions') render();
+              if (path === 'shareOptions') {
+                scheduleAutoSync();
+                render();
+              }
             });
           };
           bindChk('ics-p2', 'icsOptions', 'periodD2');
@@ -3047,6 +3960,140 @@
             });
           }
 
+          // v2 Auto-Sync Event Bindings
+          const syncEnabledEl = document.getElementById('sync-enabled');
+          if (syncEnabledEl) {
+            syncEnabledEl.addEventListener('change', (e) => {
+              state.settings.sync.enabled = e.target.checked;
+              if (e.target.checked) ensureSyncKeys();
+              saveState(false);
+              render();
+              if (e.target.checked && state.settings.sync.scriptUrl) {
+                pushSyncToSheet(true);
+              }
+            });
+          }
+          const syncUrlEl = document.getElementById('sync-url');
+          if (syncUrlEl) {
+            syncUrlEl.addEventListener('change', (e) => {
+              state.settings.sync.scriptUrl = e.target.value.trim();
+              generatedSyncUrl = '';
+              saveState(false);
+            });
+          }
+          const copyGasBtn = document.getElementById('btn-copy-gas');
+          if (copyGasBtn) {
+            copyGasBtn.addEventListener('click', async () => {
+              const urlInput = document.getElementById('sync-url');
+              if (urlInput && urlInput.value.trim()) {
+                state.settings.sync.scriptUrl = urlInput.value.trim();
+                saveState(false);
+              }
+              const sy = ensureSyncKeys();
+              const code = generateAppsScriptCode(sy.writeKey, sy.readKey);
+              try {
+                await navigator.clipboard.writeText(code);
+                showSyncGuide = true;
+                render();
+                showToast('비밀키가 채워진 Apps Script 코드를 복사했어요!');
+              } catch (err) {
+                // Fallback modal for browsers blocking clipboard
+                const root = document.getElementById('modal-root');
+                root.innerHTML = `
+                  <div class="overlay center" id="gas-overlay">
+                    <div class="modal-box" style="max-width:440px;">
+                      <h3 style="margin:0 0 8px;font-size:16px;">Apps Script 코드 복사</h3>
+                      <p class="xs sub" style="margin:0 0 8px;">아래 상자를 전체 선택해 복사한 뒤 Google Apps Script에 붙여 넣으세요.</p>
+                      <textarea class="input" readonly style="height:220px;font-family:monospace;font-size:11px;">${esc(code)}</textarea>
+                      <button class="btn dark full sm mt-8" id="gas-close">닫기</button>
+                    </div>
+                  </div>
+                `;
+                document.getElementById('gas-close').addEventListener('click', closeModal);
+              }
+            });
+          }
+          const saveSyncBtn = document.getElementById('btn-save-sync');
+          if (saveSyncBtn) {
+            saveSyncBtn.addEventListener('click', async () => {
+              const urlVal = document.getElementById('sync-url').value.trim();
+              const check = validateScriptUrl(urlVal);
+              if (!check.ok) {
+                showToast(check.msg);
+                return;
+              }
+              ensureSyncKeys();
+              state.settings.sync.scriptUrl = check.url;
+              state.settings.sync.enabled = true;
+              generatedSyncUrl = buildSyncShareUrl();
+              saveState(false);
+              const res = await pushSyncToSheet(true);
+              render();
+              if (res.ok) showToast('연결 성공! 최신 요약이 Google 시트에 저장됐어요.');
+              else showToast(res.error || '연결 확인에 실패했어요.');
+            });
+          }
+          const syncNowBtn = document.getElementById('btn-sync-now');
+          if (syncNowBtn) {
+            syncNowBtn.addEventListener('click', async () => {
+              const res = await pushSyncToSheet(true);
+              if (res.ok) showToast('Google 시트에 최신 요약을 업데이트했어요.');
+              else showToast(res.error || '동기화에 실패했어요.');
+            });
+          }
+          const guideBtn = document.getElementById('btn-toggle-sync-guide');
+          if (guideBtn) {
+            guideBtn.addEventListener('click', () => {
+              showSyncGuide = !showSyncGuide;
+              render();
+            });
+          }
+          const regenBtn = document.getElementById('btn-regen-keys');
+          if (regenBtn) {
+            regenBtn.addEventListener('click', () => {
+              showConfirmModal({
+                title: '비밀키를 새로 발급할까요?',
+                body: '기존 고정 링크는 재배포 즉시 모두 차단됩니다. 새 코드를 복사해 Apps Script에서 [새 버전]으로 다시 배포해야 합니다.',
+                confirmLabel: '재발급',
+                danger: true,
+                onConfirm: () => {
+                  state.settings.sync.writeKey = generateSecretKey(24);
+                  state.settings.sync.readKey = generateSecretKey(24);
+                  state.settings.sync.lastPayloadSig = null;
+                  state.settings.sync.lastError = null;
+                  generatedSyncUrl = '';
+                  saveState(false);
+                  render();
+                  showToast('새 비밀키 발급 완료! 코드를 다시 복사해 재배포해 주세요.');
+                }
+              });
+            });
+          }
+          const genSyncLinkBtn = document.getElementById('btn-gen-sync-link');
+          if (genSyncLinkBtn) {
+            genSyncLinkBtn.addEventListener('click', async () => {
+              generatedSyncUrl = buildSyncShareUrl();
+              render();
+              try {
+                await navigator.clipboard.writeText(generatedSyncUrl);
+                showToast('평생 고정 링크를 복사했어요!');
+              } catch (err) {
+                showToast('아래 상자의 고정 링크를 길게 눌러 복사해 주세요.');
+              }
+            });
+          }
+          const previewLiveBtn = document.getElementById('btn-preview-live');
+          if (previewLiveBtn) {
+            previewLiveBtn.addEventListener('click', () => {
+              const sy = state.settings.sync;
+              if (!sy.scriptUrl || !sy.readKey) { showToast('먼저 URL을 저장해 주세요.'); return; }
+              livePreviewConn = { u: sy.scriptUrl, k: sy.readKey, l: state.settings.appLabel || '리듬 노트' };
+              livePreviewData = null;
+              livePreviewUpdatedAt = null;
+              fetchPartnerLatest(livePreviewConn, false);
+            });
+          }
+
           document.getElementById('btn-export-json').addEventListener('click', () => {
             state.settings.lastBackupAt = new Date().toISOString();
             saveState(false);
@@ -3082,6 +4129,7 @@
                         cycleOverrides: (parsed.settings && parsed.settings.cycleOverrides) || {},
                         shareOptions: { ...base.settings.shareOptions, ...((parsed.settings && parsed.settings.shareOptions) || {}) },
                         icsOptions: { ...base.settings.icsOptions, ...((parsed.settings && parsed.settings.icsOptions) || {}) },
+                        sync: { ...base.settings.sync, ...((parsed.settings && parsed.settings.sync) || {}) },
                         lastBackupAt: new Date().toISOString()
                       }
                     };
@@ -3210,6 +4258,10 @@
         document.title = state.settings.appLabel;
       }
       render();
+
+      if (partnerSaved && partnerSaved.mode === 'sync' && !hasOwnerRecord() && !livePreviewConn) {
+        fetchPartnerLatest(partnerSaved, true);
+      }
 
       if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
         window.addEventListener('load', () => {

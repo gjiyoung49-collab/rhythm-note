@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rhythm-note-v1.0.0';
+const CACHE_NAME = 'rhythm-note-v2.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
